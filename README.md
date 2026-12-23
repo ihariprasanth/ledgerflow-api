@@ -1,5 +1,7 @@
 # ledgerflow-api
 
+**Live API:** https://ledgerflow-api-haw8.onrender.com (Free tier — cold starts after idle) · OpenAPI Docs: `/docs` · Health: `/health`
+
 A **Python + FastAPI + SQLite** double-entry personal expense and split ledger REST API enforcing balanced journal postings, **idempotency keys**, **PBKDF2 password hashing**, **HMAC-SHA256 JWT authentication**, and user isolation.
 
 ## Problem
