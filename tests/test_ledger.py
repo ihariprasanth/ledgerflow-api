@@ -74,3 +74,33 @@ def test_cross_user_isolation(tmp_path: Path) -> None:
         headers={"Authorization": f"Bearer {t2}"},
     )
     assert resp.status_code == 404
+
+def test_concurrent_idempotency_replays_one_entry(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    client = _make_client(tmp_path)
+    token = client.post("/auth/register", json={"username": "concurrent", "password": "Password123!"}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    cash = client.post("/accounts", json={"name": "Cash", "kind": "ASSET"}, headers=headers).json()["id"]
+    expense = client.post("/accounts", json={"name": "Expense", "kind": "EXPENSE"}, headers=headers).json()["id"]
+    payload = {"description": "Purchase", "postings": [
+        {"account_id": cash, "amount_minor": -100},
+        {"account_id": expense, "amount_minor": 100},
+    ]}
+    barrier = Barrier(4)
+
+    def submit(_):
+        with TestClient(client.app) as worker:
+            barrier.wait(timeout=10)
+            return worker.post("/entries", json=payload, headers={**headers, "Idempotency-Key": "concurrent-1"})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(submit, range(4)))
+    assert all(response.status_code == 201 for response in responses)
+    entries = [response.json() for response in responses]
+    assert len({entry["id"] for entry in entries}) == 1
+    assert sum(not entry["replayed"] for entry in entries) == 1
+    listing = client.get("/entries", headers=headers).json()
+    assert listing["total"] == 1
+    assert len(listing["items"][0]["postings"]) == 2

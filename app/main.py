@@ -141,30 +141,33 @@ def create_entry(
         raise HTTPException(status_code=422, detail="Unbalanced journal entry: postings must sum to 0")
 
     with db_conn() as conn:
-        if idempotency_key:
-            existing = conn.execute(
-                "SELECT id, description, posted_at FROM journal_entries WHERE user_id = ? AND idempotency_key = ?",
-                (user["id"], idempotency_key),
-            ).fetchone()
-            if existing:
-                posts = conn.execute(
-                    "SELECT account_id, amount_minor FROM postings WHERE entry_id = ? ORDER BY id",
-                    (existing["id"],),
-                ).fetchall()
-                return {**dict(existing), "idempotency_key": idempotency_key, "replayed": True, "postings": [dict(p) for p in posts]}
-
-        account_ids = {p.account_id for p in body.postings}
-        placeholders = ",".join("?" for _ in account_ids)
-        owned = conn.execute(
-            f"SELECT id FROM accounts WHERE user_id = ? AND id IN ({placeholders})",
-            [user["id"], *account_ids],
-        ).fetchall()
-        if len(owned) != len(account_ids):
-            raise HTTPException(status_code=404, detail="One or more accounts not found for user")
-
-        posted_at = _now_iso()
+        # Serialize the idempotency lookup with insertion across writers.
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if idempotency_key:
+                existing = conn.execute(
+                    "SELECT id, description, posted_at FROM journal_entries WHERE user_id = ? AND idempotency_key = ?",
+                    (user["id"], idempotency_key),
+                ).fetchone()
+                if existing:
+                    posts = conn.execute(
+                        "SELECT account_id, amount_minor FROM postings WHERE entry_id = ? ORDER BY id",
+                        (existing["id"],),
+                    ).fetchall()
+                    result = {**dict(existing), "idempotency_key": idempotency_key, "replayed": True, "postings": [dict(p) for p in posts]}
+                    conn.execute("COMMIT")
+                    return result
+
+            account_ids = {p.account_id for p in body.postings}
+            placeholders = ",".join("?" for _ in account_ids)
+            owned = conn.execute(
+                f"SELECT id FROM accounts WHERE user_id = ? AND id IN ({placeholders})",
+                [user["id"], *account_ids],
+            ).fetchall()
+            if len(owned) != len(account_ids):
+                raise HTTPException(status_code=404, detail="One or more accounts not found for user")
+
+            posted_at = _now_iso()
             cur = conn.execute(
                 "INSERT INTO journal_entries (user_id, description, idempotency_key, posted_at) VALUES (?, ?, ?, ?)",
                 (user["id"], body.description.strip(), idempotency_key, posted_at),
